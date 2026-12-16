@@ -14,7 +14,7 @@ export function emptyState() {
     reviewed: {},       // merchant -> true ("yes, that was me")
     budgets: {},        // category -> monthly $
     terms: [],          // [{id,label,start,end,kind}] empty = defaults
-    settings: { pointMode: 'cash', amexShare: 0.1, wsWaiver: false, rbcStudent: false, tangerineSavings: true, income: null, household: null, remember: true },
+    settings: { pointMode: 'cash', amexShare: 0.1, wsWaiver: false, rbcStudent: false, tangerineSavings: true, income: null, household: null, remember: true, region: 'guelph', theme: null },
     demo: false,
   };
 }
@@ -96,23 +96,40 @@ export function enrich(state) {
 }
 
 // ---- persistence (this browser only) -------------------------------------------
+// Rules that keep saved data safe across updates:
+//  - the storage key and the shape of saved data never change; new settings get defaults on load
+//  - sample (demo) mode never writes over saved data
+//  - the first write of each visit first copies what was saved before to a backup key
+export const BACKUP_KEY = STORE_KEY + '.previous';
+export const THEME_KEY = 'cc-analyzer.theme';
+let backedUp = false;
+
 export function save(state) {
   try {
-    const keep = state.settings.remember && !state.demo ? state : { ...state, files: [], raw: [], statements: [] };
+    if (state.demo) return true; // never overwrite saved statements with sample data
+    if (!backedUp) {
+      const prev = localStorage.getItem(STORE_KEY);
+      if (prev) localStorage.setItem(BACKUP_KEY, prev);
+      backedUp = true;
+    }
+    const keep = state.settings.remember ? state : { ...state, files: [], raw: [], statements: [] };
     localStorage.setItem(STORE_KEY, JSON.stringify(keep));
     return true;
   } catch { return false; }
 }
-export function load() {
+export function load(key = STORE_KEY) {
   try {
-    const s = localStorage.getItem(STORE_KEY);
+    const s = localStorage.getItem(key);
     if (!s) return null;
     const st = JSON.parse(s);
     const base = emptyState();
-    return { ...base, ...st, settings: { ...base.settings, ...(st.settings || {}) } };
+    return { ...base, ...st, settings: { ...base.settings, ...(st.settings || {}) }, demo: false };
   } catch { return null; }
 }
-export function forget() { try { localStorage.removeItem(STORE_KEY); } catch { /* storage blocked */ } }
+export function loadBackup() { return load(BACKUP_KEY); }
+export function forget() { try { localStorage.removeItem(STORE_KEY); localStorage.removeItem(BACKUP_KEY); } catch { /* storage blocked */ } }
+export function saveTheme(t) { try { localStorage.setItem(THEME_KEY, JSON.stringify(t)); } catch { /* storage blocked */ } }
+export function loadTheme() { try { return JSON.parse(localStorage.getItem(THEME_KEY) || 'null'); } catch { return null; } }
 
 export function prefsExport(state) {
   const { overrides, userRules, personRules, reviewed, budgets, terms, settings } = state;

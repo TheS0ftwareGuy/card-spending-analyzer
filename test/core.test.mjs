@@ -172,3 +172,29 @@ test('importing the same month as PDF and CSV does not double count', () => {
   const again = addFile(st, { name: 'a.csv', kind: 'csv', source: 'card', transactions: [{ date: '2026-11-03', desc: 'TIM HORTONS #2231', amount: 4.52 }, { date: '2026-11-02', desc: 'TIM HORTONS #2231', amount: 4.52 }, { date: '2026-11-04', desc: 'ZEHRS', amount: 20 }] });
   assert.equal(again.skipped, true);
 });
+
+import { compare as benchCompare, budgetsFrom, BENCHMARKS, target } from '../src/benchmarks.js';
+import { normalize, contrast } from '../src/theme.js';
+
+test('benchmarks: values from the sources, region differences, budgets', () => {
+  const g = BENCHMARKS.find(b => b.id === 'groceries');
+  assert.equal(target(g, 'guelph'), 420);   // 1187.49 × 432.83/1224.88
+  assert.equal(target(g, 'gta'), 439);      // 1242 × 0.353
+  assert.equal(g.typical, 356);             // 4595 × 7974/8579 ÷ 12
+  assert.equal(BENCHMARKS.find(b => b.id === 'eatout').typical, 181);
+  assert.equal(target(BENCHMARKS.find(b => b.id === 'transit'), 'gta'), 155.1);
+  const c = benchCompare({ groceries: 300, dining: 250, delivery: 150 }, 'guelph');
+  const eat = c.rows.find(r => r.id === 'eatout');
+  assert.equal(eat.yours, 400); assert.equal(eat.over, true); assert.equal(Math.round(c.overMonthly), 219);
+  const bud = budgetsFrom({ groceries: 300, dining: 300, delivery: 100 }, 'guelph');
+  assert.equal(bud.groceries, 420); assert.equal(bud.dining + bud.delivery, 180);
+});
+
+test('themes stay readable', () => {
+  const mid = normalize({ bg: '#808080', accent: '#ff0000' });
+  assert.notEqual(mid.bg, '#808080');         // mid-grey background is nudged dark or light
+  for (const t of [{ bg: '#ffffff', accent: '#ffff00' }, { bg: '#000000', accent: '#000044' }]) {
+    const n = normalize(t);
+    assert.ok(contrast(n.accent, n.bg) >= 3, `${t.accent} on ${t.bg}`);
+  }
+});

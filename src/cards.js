@@ -375,3 +375,38 @@ export function verdict(cmp, threshold = 25) {
   const gain = pick ? pick.vsTD : 0;
   return { best, bestNow, combo, comboNow, switch: gain >= threshold, gain: round2(gain), pick };
 }
+
+// Where to fact-check each card before applying: the issuer's own page first, then independent reviews.
+export const CARD_LINKS = {
+  'td-cbv': { official: 'https://www.td.com/ca/en/personal-banking/products/credit-cards/cash-back/cash-back-visa-card', reviews: [['Ratehub', 'https://www.ratehub.ca/credit-cards/card-details/td-cash-back-visa-card']] },
+  'td-cbvi': { official: 'https://www.td.com/ca/en/personal-banking/products/credit-cards/cash-back/cash-back-visa-infinite-card', reviews: [['NerdWallet', 'https://www.nerdwallet.com/ca/p/reviews/credit-cards/td-cash-back-visa-infinite-review'], ['Ratehub', 'https://www.ratehub.ca/credit-cards/card-details/td-cash-back-visa-infinite']] },
+  'ws-plus': { official: 'https://www.wealthsimple.com/en-ca/wealthsimple-visa-infinite-card', terms: 'https://help.wealthsimple.com/hc/en-ca/articles/31614256039835', reviews: [['NerdWallet', 'https://www.nerdwallet.com/ca/p/article/credit-cards/wealthsimple-visa-infinite-credit-card'], ['Ratehub', 'https://www.ratehub.ca/credit-cards/card-details/wealthsimple-visa-infinite-credit-card']] },
+  'ws-1': { official: 'https://www.wealthsimple.com/en-ca/wealthsimple-credit-card', terms: 'https://help.wealthsimple.com/hc/en-ca/articles/31614256039835', reviews: [['Milesopedia', 'https://milesopedia.com/en/avis/cartes-credit/carte-wealthsimple-visa-infinite/']] },
+  'cobalt': { official: 'https://www.americanexpress.com/ca/en/credit-cards/cobalt-card/', terms: 'https://www.americanexpress.com/ca/en/benefits/cobalt-card/', reviews: [['NerdWallet', 'https://nerdwallet.com/ca/p/reviews/credit-cards/american-express-cobalt-card-canada-review'], ['Ratehub', 'https://www.ratehub.ca/blog/is-amex-cobalt-worth-it/'], ['Milesopedia', 'https://milesopedia.com/en/credit-card/american-express-cobalt-card']] },
+  'simplycash': { official: 'https://www.americanexpress.com/en-ca/credit-cards/simply-cash/', terms: 'https://www.americanexpress.com/en-ca/benefits/simplycash-card/', reviews: [['MoneySense', 'https://www.moneysense.ca/spend/credit-cards/simplycash-from-american-express-review/'], ['Milesopedia', 'https://milesopedia.com/en/credit-card/simplycash-from-american-express']] },
+  'simplycash-pref': { official: 'https://americanexpress.com/en-ca/credit-cards/simply-cash-preferred', reviews: [['NerdWallet', 'https://www.nerdwallet.com/ca/p/reviews/credit-cards/american-express-simplycash-preferred-card-review'], ['Ratehub', 'https://www.ratehub.ca/credit-cards/card-details/the-new-simply-cash-preferred-card-from-american-express']] },
+  'scotia-amex': { official: 'https://www.scotiabank.com/ca/en/personal/credit-cards/american-express/no-fee-amex-card.html', reviews: [['NerdWallet', 'https://www.nerdwallet.com/ca/p/reviews/credit-cards/scotiabank-american-express-card-review'], ['Ratehub', 'https://www.ratehub.ca/credit-cards/card-details/scotiabank-american-express']] },
+  'simplii': { official: 'https://www.simplii.com/en/credit-cards/cash-back-visa.html', reviews: [['NerdWallet', 'https://www.nerdwallet.com/ca/p/reviews/credit-cards/simplii-financial-credit-card-review'], ['Milesopedia', 'https://milesopedia.com/en/credit-card/simplii-financial-cash-back-visa-card']] },
+  'tangerine': { official: 'https://www.tangerine.ca/en/personal/spend/credit-cards', terms: 'https://www.tangerine.ca/en/personal/spend/credit-cards/benefits-features', reviews: [['NerdWallet', 'https://www.nerdwallet.com/ca/p/reviews/credit-cards/tangerine-money-back-credit-card-review'], ['Ratehub', 'https://www.ratehub.ca/credit-cards/card-details/tangerine-money-back-credit-card']] },
+  'bmo-cb': { official: 'https://www.bmo.com/en-ca/main/personal/credit-cards/student-bmo-cashback-mastercard/', reviews: [['Ratehub', 'https://www.ratehub.ca/credit-cards/card-details/bmo-cashback-mastercard-student'], ['MoneySense', 'https://www.moneysense.ca/spend/bmo-cashback-mastercard-review/']] },
+  'cibc-div': { official: 'https://www.cibc.com/en/personal-banking/credit-cards/all-credit-cards/dividend-visa-for-students.html', reviews: [['Ratehub', 'https://www.ratehub.ca/credit-cards/card/cibc-dividend-visa-card-student'], ['Milesopedia', 'https://milesopedia.com/en/credit-card/cibc-dividend-visa-card-for-students']] },
+  'rbc-ionplus': { official: 'https://www.rbcroyalbank.com/credit-cards/rbc-ion-plus-visa.html', reviews: [['Ratehub', 'https://www.ratehub.ca/blog/credit-card-review-rbc-ion-plus/'], ['Finder', 'https://www.finder.com/ca/credit-cards/rbc/rbc-ion-plus-visa-review']] },
+  'pc-mc': { official: 'https://www.pcfinancial.ca/en/credit-cards', reviews: [['NerdWallet', 'https://www.nerdwallet.com/ca/p/reviews/credit-cards/pc-financial-credit-card-review']] },
+};
+
+export const FACT_CHECK = {
+  tools: [
+    ['FCAC Credit Card Comparison Tool (Government of Canada)', 'https://itools-ioutils.fcac-acfc.gc.ca/CCCT-OCCC/SearchFilter-eng.aspx'],
+    ['FCAC: choosing a credit card', 'https://www.canada.ca/en/financial-consumer-agency/services/financial-toolkit/credit/credit-3/6.html'],
+    ['FCAC: credit cards — fees, interest and your rights', 'https://www.canada.ca/en/financial-consumer-agency/services/credit-cards.html'],
+  ],
+  checklist: [
+    'Earn rates and the caps on each bonus category',
+    'Annual or monthly fee, and any waiver conditions',
+    'Foreign transaction fee',
+    'Income and credit requirements',
+    'Welcome offer: amount, minimum spend, and the deadline to apply',
+    'Purchase and cash-advance interest rates',
+    'Where the card is accepted (Amex isn’t everywhere; Costco takes only Mastercard)',
+  ],
+};

@@ -3,9 +3,12 @@ import { esc, fmt, pct, monthLabel, round2, sum, groupBy, monthKey, todayLocal, 
 import { CATEGORIES, CAT } from './categorize.js';
 import { pdfToLines, parseTDStatement } from './parse-td-pdf.js';
 import { detectCSV, parseTDRows, parseGeneric } from './parse-csv.js';
-import { emptyState, addFile, removeFile, enrich, save, load, forget, prefsExport, prefsImport } from './store.js';
+import { emptyState, addFile, removeFile, enrich, save, load, loadBackup, forget, prefsExport, prefsImport, saveTheme, loadTheme } from './store.js';
 import { analyze, isSpend, own, defaultTerms } from './analyze.js';
-import { CARDS, CARD, compareCards, verdict, KEY_LABEL, CHECKED } from './cards.js';
+import { CARDS, CARD, compareCards, verdict, KEY_LABEL, CHECKED, CARD_LINKS, FACT_CHECK } from './cards.js';
+import { REGIONS, BENCH_SOURCES, compare as benchCompare, budgetsFrom } from './benchmarks.js';
+import { PRESETS, DEFAULT_THEME, applyTheme } from './theme.js';
+import { insights } from './insights.js';
 import { cpiBasket, cpiCSV, transactionsCSV, reportHTML } from './extras.js';
 import { demoData } from './demo-data.js';
 
@@ -13,14 +16,13 @@ import { demoData } from './demo-data.js';
 const $ = s => document.querySelector(s);
 const view = () => $('#view');
 const TABS = [['overview', 'Overview'], ['spending', 'Spending'], ['review', 'Review'], ['subscriptions', 'Subscriptions'], ['save', 'Save'], ['cards', 'Cards'], ['credit', 'Credit'], ['data', 'Data']];
-const SLOTS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
-const OTHER_COL = '#5d7894';
-const HEAT = ['rgba(255,255,255,.06)', '#0f4a96', '#1b64be', '#338ced', '#6aabf1', '#b6d5f8'];
+let PAL = applyTheme(loadTheme() || DEFAULT_THEME); // charts take their colours from the theme
 
 let S = null, TX = [], A = null, CMP = null, V = null, DL = null, storageOK = true;
-const ui = { tab: 'overview', tx: { q: '', cat: '', month: '', src: 'card', page: 0 }, merchSort: 'total', catPick: null, dowCat: 'all', whatif: {}, editing: null, forgetArm: false, pending: null };
+const ui = { tab: 'overview', tx: { q: '', cat: '', month: '', src: 'card', page: 0 }, merchSort: 'total', catPick: null, dowCat: 'all', whatif: {}, editing: null, forgetArm: false, pending: null, month: null, themeOpen: false, animated: {} };
 
 const m = (v, o) => `<span class="m">${fmt(v, o)}</span>`;
+const mn = (v, o) => `<span class="m" data-count="${v}" data-o="${o && o.cents ? 'c' : ''}">${fmt(v, o)}</span>`; // counts up on first show
 const mc = v => m(v, { cents: true });
 const catLabel = id => CAT[id]?.label || id;
 const lower = s => s.charAt(0).toLowerCase() + s.slice(1);
@@ -31,17 +33,18 @@ function start(hot) {
   if (saved === null) { try { localStorage.setItem('cc-analyzer.probe', '1'); localStorage.removeItem('cc-analyzer.probe'); } catch { storageOK = false; } }
   if (hot && hot.S) S = hot.S;
   else if (saved && saved.raw && saved.raw.length) S = saved;
-  else { S = saved || emptyState(); loadDemo(S); }
+  else { S = saved || emptyState(); loadDemo(); }
+  PAL = applyTheme(loadTheme() || S.settings.theme || DEFAULT_THEME);
   if (hot && hot.ui) Object.assign(ui, hot.ui, { editing: null, forgetArm: false });
   ui.tab = tabFromHash();
-  window.claude?.hot?.snapshot?.(() => ({ ui: { tab: ui.tab, tx: ui.tx, merchSort: ui.merchSort, dowCat: ui.dowCat, whatif: ui.whatif }, S: storageOK ? null : S }));
+  window.claude?.hot?.snapshot?.(() => ({ ui: { tab: ui.tab, tx: ui.tx, merchSort: ui.merchSort, dowCat: ui.dowCat, whatif: ui.whatif, month: ui.month }, S: storageOK ? null : S }));
   refresh();
   window.claude?.use?.('downloads').then(d => { DL = d; if (ui.tab === 'data') render(); }).catch(() => {});
 }
 
-function loadDemo(base) {
+function loadDemo() {
   const d = demoData();
-  const keep = base.settings;
+  const keep = S.settings;
   Object.assign(S, emptyState(), { settings: keep, demo: true, personRules: d.personRules });
   addFile(S, { name: 'Sample card statements', kind: 'demo', source: 'card', transactions: d.card });
   addFile(S, { name: 'Sample chequing CSV', kind: 'demo', source: 'chequing', transactions: d.chequing });
@@ -50,11 +53,25 @@ function loadDemo(base) {
   S.budgets = { delivery: 120, dining: 180, shopping: 200 };
 }
 
+// Leaving sample mode: start from whatever was saved before (rules, budgets, settings), never from scratch.
+function leaveDemo() {
+  const saved = load();
+  const keep = S.settings;
+  S = saved ? { ...saved, settings: { ...saved.settings, theme: keep.theme ?? saved.settings.theme } } : { ...emptyState(), settings: keep };
+  S.demo = false;
+}
+
 function refresh() {
-  TX = enrich(S);
-  A = analyze(TX, S.statements, S);
-  CMP = A.cov ? compareCards(TX, A.cov.span, S.settings) : null;
-  V = CMP ? verdict(CMP) : null;
+  try {
+    TX = enrich(S);
+    A = analyze(TX, S.statements, S);
+    CMP = A.cov ? compareCards(TX, A.cov.span, S.settings) : null;
+    V = CMP ? verdict(CMP) : null;
+  } catch (err) {
+    console.error(err);
+    view().innerHTML = `<section class="band s1"><div class="wrap"><h1>Something went wrong reading your data</h1><p class="lead">Your saved statements are untouched in this browser. Reload the page; if this keeps happening, export your rules on the Data tab and tell whoever maintains this page: ${esc(err.message || String(err))}</p></div></section>`;
+    return;
+  }
   if (!save(S)) storageOK = false;
   render();
 }
@@ -65,9 +82,31 @@ addEventListener('hashchange', () => { ui.tab = tabFromHash(); render(); scrollT
 // ---------------------------------------------------------------- shell
 function render() {
   $('#tabs').innerHTML = TABS.map(([id, l]) => `<a href="#${id}" ${ui.tab === id ? 'aria-current="page"' : ''}>${l}</a>`).join('');
-  $('#demoBar').innerHTML = S.demo ? `<div class="demo"><span><b>Sample data.</b> A made-up student year on a TD Cash Back Visa. Drop your own statements anywhere to replace it.</span><button class="btn sm" data-act="add">Add my statements</button></div>` : '';
+  const mine = S.demo ? load() : null;
+  $('#demoBar').innerHTML = S.demo ? `<div class="demo"><span><b>Sample data.</b> A made-up student year on a TD Cash Back Visa. ${mine && mine.raw.length ? 'Your own statements are still saved.' : 'Drop your own statements anywhere to replace it.'}</span>${mine && mine.raw.length ? '<button class="btn sm" data-act="mine-back">Back to my data</button>' : '<button class="btn sm" data-act="add">Add my statements</button>'}</div>` : '';
+  renderThemePanel();
   const R = { overview: rOverview, spending: rSpending, review: rReview, subscriptions: rSubs, save: rSave, cards: rCards, credit: rCredit, data: rData }[ui.tab];
   view().innerHTML = A.cov || ui.tab === 'data' ? R() : rEmpty();
+  drawCharts();
+  if (ui.tab === 'overview') countUp();
+}
+
+function renderThemePanel() {
+  const el = $('#themePanel');
+  if (!el) return;
+  el.hidden = !ui.themeOpen;
+  $('#themeBtn')?.setAttribute('aria-expanded', String(!!ui.themeOpen));
+  if (!ui.themeOpen) { el.innerHTML = ''; return; }
+  const cur = S.settings.theme || loadTheme() || DEFAULT_THEME;
+  el.innerHTML = `<div class="wrap"><div class="save" style="align-items:center"><h3 style="margin:0">Page colours</h3><button class="btn sm" data-act="theme-close">Done</button></div>
+    <div class="swatches">${PRESETS.map(p => `<button class="sw ${p.bg === cur.bg && p.accent === cur.accent ? 'on' : ''}" data-act="preset" data-id="${p.id}" aria-label="${esc(p.name)}" style="background:${p.bg}"><i style="background:${p.accent}"></i><span style="color:${p.bg === '#ffffff' || p.bg.startsWith('#f') || p.bg.startsWith('#e') ? '#14171c' : '#fff'}">${esc(p.name)}</span></button>`).join('')}</div>
+    <div class="controls"><label class="ck">Background <input type="color" id="thBg" value="${esc(cur.bg)}" data-act="theme-pick"></label><label class="ck">Accent <input type="color" id="thAcc" value="${esc(cur.accent)}" data-act="theme-pick"></label><button class="btn sm" data-act="theme-reset">Reset to Deep sea</button></div>
+    <p class="muted" style="margin:0">${PAL.adjusted ? 'Adjusted a little so text and charts stay readable. ' : ''}Saved in this browser. Charts switch to light or dark colours to match.</p></div>`;
+}
+function setTheme(t, persist = true) {
+  PAL = applyTheme(t);
+  const norm = { bg: PAL.bg, accent: PAL.accent };
+  if (persist) { S.settings.theme = norm; saveTheme(norm); save(S); }
   drawCharts();
 }
 
@@ -89,19 +128,28 @@ function rOverview() {
   const fullN = A.months.filter(mm => mm.full).length;
   const othersTot = sum(A.others, o => o.total);
   const subsYear = sum(A.recurring.filter(r => r.active), r => r.yearly);
-  const lastFull = [...A.months].reverse().find(mm => mm.full);
-  const delta = lastFull ? lastFull.own - A.avg : 0;
   const head = top.length >= 2 ? `You spend about ${m(A.avg)} a month on your card. ${esc(top[0].label)} and ${esc(lower(top[1].label))} are ${pct(share)} of it.` : `You spend about ${m(A.avg)} a month on your card.`;
   const sug = A.suggestions.slice(0, 3);
-  const f = A.forecast;
+  const ins = insights(TX, A);
+  const reg = S.settings.region || 'guelph';
   return `<section class="band s1"><div class="wrap">
     <h1 style="max-width:22ch">${head}</h1>
     <p class="lead">${fullN} full month${fullN === 1 ? '' : 's'} of statements, ${esc(fmtDate(A.cov.first))} to ${esc(fmtDate(A.cov.last))}. ${othersTot > 0 ? `This counts only your own spending; ${m(othersTot)} went to things you bought for others.` : ''}</p>
     <div class="hero" style="margin-top:20px">
-      <div><div class="big">${m(A.avg)}</div><div class="muted">your average month${lastFull ? ` · ${esc(monthLabel(lastFull.month, true))} was ${m(Math.abs(delta))} ${delta >= 0 ? 'above' : 'below'} it` : ''}</div>
-      ${f ? `<p style="margin-top:16px">Next month at your recent pace: <b>${m(f.next)}</b> <span class="muted">(likely ${m(f.low)}–${m(f.high)})</span>. ${esc(String(f.year))} ends near <b>${m(f.yearEnd)}</b>.</p>` : ''}</div>
-      <div><div class="legend"><span><i style="background:var(--own)"></i>Your spending</span>${othersTot > 0 ? '<span><i style="background:var(--oth)"></i>Bought for others</span>' : ''}<span><i style="border:1.5px dashed var(--sky);width:12px;height:10px"></i>Forecast</span></div><div class="chart" id="cMonths" style="height:280px"></div></div>
+      <div id="monthPanel">${monthPanel()}</div>
+      <div><div class="legend"><span><i style="background:var(--own)"></i>Your spending</span>${othersTot > 0 ? '<span><i style="background:var(--oth)"></i>Bought for others</span>' : ''}<span><i style="border:1.5px dashed var(--sky);width:12px;height:10px"></i>Forecast</span><span class="dim">Tap a month to open it</span></div><div class="chart" id="cMonths" style="height:300px"></div></div>
     </div></div></section>
+  ${ins.length ? `<section class="band s2" style="padding-block:28px"><div class="wrap">
+    <div class="save" style="align-items:center"><h2 style="margin:0">Things you might not have noticed</h2><span class="controls" style="margin:0"><button class="btn sm" data-act="strip" data-d="-1" aria-label="Previous">‹</button><button class="btn sm" data-act="strip" data-d="1" aria-label="Next">›</button></span></div>
+    <div class="strip" id="strip" tabindex="0" aria-label="Insights">${ins.map(i => `<article class="ins ${i.tone || ''}"><b class="m">${esc(i.big)}</b><h3>${esc(i.title)}</h3><p>${esc(i.body)}</p></article>`).join('')}</div>
+  </div></section>` : ''}
+  <section class="band s3"><div class="wrap">
+    <div class="save" style="align-items:flex-end;gap:12px"><div><h2 style="margin:0">${benchHeadline(reg)}</h2><p class="muted" style="margin:.4em 0 0">Your average month against what a typical adult living alone spends${reg === 'ontario' ? ' in Ontario' : ` (Ontario figures, ${esc(REGIONS[reg].short)} grocery and transit costs)`}.</p></div>
+      <label class="controls" style="margin:0">Compare with <select data-act="setting" data-key="region" aria-label="Region">${Object.entries(REGIONS).map(([k, r]) => `<option value="${k}" ${reg === k ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select></label></div>
+    <div class="rows bench" style="margin-top:16px">${benchRows(reg)}</div>
+    <p class="muted" style="margin-top:12px">Grocery line = cost of a basic healthy diet; transit line = the monthly fare cap; the rest = typical spending. <a href="#save">Turn these into budgets</a> · <a href="#benchmarks" data-act="benchsrc">How these are worked out</a></p>
+    ${ui.benchOpen ? benchSources() : ''}
+  </div></section>
   <section class="band s2"><div class="wrap figs">
     ${figure('Interest & fees paid', A.interestFees.interest + A.interestFees.fees, '#credit', 'See credit', A.interestFees.interest + A.interestFees.fees > 0)}
     ${figure('Subscriptions & bills a year', subsYear, '#subscriptions', `${A.recurring.filter(r => r.active).length} active`)}
@@ -110,8 +158,68 @@ function rOverview() {
   </div></section>
   <section class="band s3"><div class="wrap grid2">
     <div><h2>Ways to spend less</h2><ul class="list">${sug.map(sugItem).join('') || '<li><p>Nothing stands out. Nice.</p></li>'}</ul><p style="margin-top:12px"><a href="#save">All suggestions and budgets</a></p></div>
-    <div><h2>Where it goes</h2><div class="rows">${catRows(cats.slice(0, 7), false)}</div><p style="margin-top:12px"><a href="#spending">Spending by category and merchant</a></p></div>
+    <div><h2>Where it goes</h2><div class="rows">${catRows(cats.slice(0, 7), true)}</div><p style="margin-top:12px"><a href="#spending">Spending by category and merchant</a></p></div>
   </div></section>`;
+}
+
+function avgByCat() { return Object.fromEntries(A.categories.map(c => [c.id, c.perMonth])); }
+function benchHeadline(reg) {
+  const b = benchCompare(avgByCat(), reg);
+  const where = REGIONS[reg].short;
+  if (!b.overCount) return `You're at or under typical spending in ${esc(where)}`;
+  return `About ${m(b.overMonthly)} a month over typical in ${b.overCount} categor${b.overCount === 1 ? 'y' : 'ies'} — ${m(b.overMonthly * 12)} a year`;
+}
+function benchRows(reg) {
+  const b = benchCompare(avgByCat(), reg);
+  return b.rows.map(r => {
+    const max = Math.max(r.yours, r.target) * 1.15 || 1;
+    const w = r.yours / max * 100, tx = r.target / max * 100;
+    const kind = r.healthy ? 'healthy diet' : r.cap ? 'fare cap' : 'typical';
+    const diff = r.over ? `<span class="warn">+${m(r.diff)}</span>` : r.diff < -5 ? `<span class="good">${m(-r.diff)} under</span>` : '<span class="dim">on par</span>';
+    return `<div class="row brow" title="${esc(r.note || '')}"><span>${esc(r.label)}<div class="badge">${kind} ${m(r.target)}/mo · ${esc(r.year)}</div></span>
+      <span class="btrack"><span class="bar" style="display:block;width:${w.toFixed(1)}%;background:${r.over ? 'var(--pink)' : 'var(--own)'}"></span><span class="bmark" style="left:${tx.toFixed(1)}%"></span></span>
+      <span class="val">${m(r.yours)}<span class="dim">/mo</span><div class="badge">${diff}</div></span></div>`;
+  }).join('');
+}
+function benchSources() {
+  return `<div id="benchmarks" style="margin-top:16px;padding:16px 20px;border:1px solid var(--line);border-radius:14px"><h3>How these are worked out</h3>
+  <p>Typical spending is Statistics Canada's latest survey of what one-person households spend (2023, revised September 2026), scaled to Ontario using Ontario's average household spending in each category. The grocery line is the cost of a basic healthy diet from local public health price checks (Guelph May 2025, Toronto 2026), worked out for one person from the family-of-four basket the way Ontario health units do (about 35%). Eating out uses Restaurants Canada's 2025 per-person figure. Transit uses each city's 2026 monthly fare cap.</p>
+  <p class="muted">Prices have risen since 2023 — grocery prices alone are up about a third since 2020 — so treat the 2023 lines as a floor. These compare your card only; anything you pay by debit or cash isn't counted unless you add your chequing CSV.</p>
+  <ul>${BENCH_SOURCES.map(x => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a></li>`).join('')}</ul></div>`;
+}
+
+function monthPanel() {
+  const f = A.forecast;
+  if (!ui.month) {
+    const lastFull = [...A.months].reverse().find(mm => mm.full);
+    const delta = lastFull ? lastFull.own - A.avg : 0;
+    return `<div class="big">${mn(A.avg)}</div><div class="muted">your average month${lastFull ? ` · ${esc(monthLabel(lastFull.month, true))} was ${m(Math.abs(delta))} ${delta >= 0 ? 'above' : 'below'} it` : ''}</div>
+      ${f ? `<p style="margin-top:16px">Next month at your recent pace: <b>${m(f.next)}</b> <span class="muted">(likely ${m(f.low)}–${m(f.high)})</span>. ${esc(String(f.year))} ends near <b>${m(f.yearEnd)}</b>.</p>` : ''}
+      <button class="btn sm" data-act="month" data-k="${lastFull ? lastFull.month : A.months[A.months.length - 1].month}">Open ${esc(monthLabel(lastFull ? lastFull.month : A.months[A.months.length - 1].month, true))}</button>`;
+  }
+  const i = A.months.findIndex(x => x.month === ui.month), mo = A.months[i];
+  if (!mo) { ui.month = null; return monthPanel(); }
+  const delta = mo.own - A.avg;
+  const cats = Object.entries(mo.byCat).filter(([, v]) => v > 0.5).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const max = cats.length ? cats[0][1] : 1;
+  const list = TX.filter(t => isSpend(t) && t.amount > 0 && monthKey(t.date) === mo.month);
+  const bigT = [...list].sort((a, b) => own(b) - own(a))[0];
+  const merch = [...groupBy(list, t => t.merchant).entries()].map(([k, l]) => [k, sum(l, own)]).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  return `<div class="controls" style="margin:0 0 8px"><button class="btn sm" data-act="mstep" data-d="-1" ${i === 0 ? 'disabled' : ''} aria-label="Previous month">‹</button><b style="font-size:18px">${esc(monthLabel(mo.month, true))}${mo.full ? '' : ' (partial)'}</b><button class="btn sm" data-act="mstep" data-d="1" ${i === A.months.length - 1 ? 'disabled' : ''} aria-label="Next month">›</button><button class="btn sm" data-act="month" data-k="">All months</button></div>
+    <div class="big">${m(mo.own)}</div><div class="muted">${m(Math.abs(delta))} ${delta >= 0 ? 'above' : 'below'} your average · ${mo.count} purchases${mo.others ? ` · ${m(mo.others)} for others` : ''}</div>
+    <div class="rows" style="margin-top:12px">${cats.map(([id, v]) => `<div class="row"><span>${esc(catLabel(id))}</span><span><span class="bar" style="display:block;width:${(v / max * 100).toFixed(1)}%"></span></span><span class="val">${m(v)}</span></div>`).join('')}</div>
+    <p style="margin-top:12px">${merch.length ? `Top: ${merch.map(([k, v]) => `${esc(k)} ${m(v)}`).join(' · ')}.` : ''}${bigT ? ` Biggest: ${esc(bigT.merchant)} ${mc(own(bigT))} on ${esc(fmtDate(bigT.date))}.` : ''}</p>`;
+}
+
+// numbers count up the first time the overview shows (skipped when motion is reduced)
+function countUp() {
+  if (ui.animated.count || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  ui.animated.count = true;
+  view().querySelectorAll('[data-count]').forEach(el => {
+    const to = +el.dataset.count, cents = el.dataset.o === 'c', t0 = performance.now(), dur = 900;
+    const step = now => { const k = Math.min(1, (now - t0) / dur), e = 1 - (1 - k) ** 3; el.textContent = fmt(to * e, { cents }); if (k < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  });
 }
 
 function figure(label, v, href, link, warn) {
@@ -215,6 +323,7 @@ function rSave() {
     <div class="k" id="whatif">${cats.map(c => `<div><label for="wi-${c.id}" style="display:flex;justify-content:space-between;gap:8px"><span>${esc(c.label)}</span><span><span id="wv-${c.id}">${ui.whatif[c.id] || 0}%</span> · ${m(c.perMonth)}/mo</span></label><input type="range" id="wi-${c.id}" min="0" max="100" step="5" value="${ui.whatif[c.id] || 0}" data-act="whatif" data-id="${c.id}" data-pm="${c.perMonth}"></div>`).join('')}</div>
     <p style="font-size:22px;margin-top:20px">Saved in a year: <b id="wiTotal">${m(whatifTotal())}</b></p></div></section>
   <section class="band s3"><div class="wrap"><h2>Monthly budgets</h2><p class="muted">Set a monthly target for any category. Blank means no budget. The suggestion in grey is your average.</p>
+    <div class="controls"><button class="btn" data-act="bench-budgets">Use ${esc(REGIONS[S.settings.region || 'guelph'].short)} benchmarks as budgets</button><button class="btn" data-act="clear-budgets">Clear budgets</button><span class="dim">Benchmarks: healthy-diet groceries, typical spending for the rest (see Overview).</span></div>
     <div class="k">${CATEGORIES.filter(c => A.categories.some(x => x.id === c.id)).map(c => { const avg = A.categories.find(x => x.id === c.id).perMonth; return `<label style="display:flex;justify-content:space-between;align-items:center;gap:10px">${esc(c.label)}<input type="number" min="0" step="10" inputmode="decimal" id="bud-${c.id}" style="width:7em" placeholder="${Math.round(avg)}" value="${S.budgets[c.id] ?? ''}" data-act="budget" data-id="${c.id}"></label>`; }).join('')}</div>
     ${b ? budgetView(b) : ''}</div></section>`;
 }
@@ -240,7 +349,7 @@ function rCards() {
   return `<section class="band s1"><div class="wrap">
     <h1 style="max-width:26ch">${head}</h1>
     <p class="lead">Every card below replays your ${A.cov.span < 45 ? 'last month' : `last ${Math.round(A.cov.span / 30.44)} months`} of charges (${m(CMP.annualSpend)} a year, purchases for others included since they earn rewards too). Net = rewards − fees − foreign exchange fees. Your TD card earns ${m(base.rewards)} a year.${A.cov.span < 90 ? ' With under three months of data these are rough; add more statements to firm them up.' : ''}${V.best && V.best !== V.bestNow && V.best.vsTD > (V.bestNow?.vsTD ?? -1e9) ? ` If your income grows, the ${esc(V.best.card.name)} would be worth ${m(V.best.vsTD)} more a year.` : ''}</p>
-    <div class="rows" style="margin-top:20px">${rows.map(r => `<div class="row crow"><span>${esc(r.card.name)}${r.card.current ? ' <span class="chip s">yours</span>' : ''}<div class="badge ${r.elig.ok === true ? '' : 'warn'}">${esc(r.elig.label)}</div></span><span class="bars" style="display:grid;grid-template-columns:1fr 1fr;align-items:center">${divBar(r.vsTD, maxAbs)}</span><span class="val">${m(r.vsTD, { sign: true })}<div class="badge">${m(r.net)} net</div></span></div>`).join('')}</div>
+    <div class="rows" style="margin-top:20px">${rows.map(r => `<div class="row crow"><span>${esc(r.card.name)}${r.card.current ? ' <span class="chip s">yours</span>' : ''}<div class="badge ${r.elig.ok === true ? '' : 'warn'}">${esc(r.elig.label)}</div>${cardLinks(r.card.id)}</span><span class="bars" style="display:grid;grid-template-columns:1fr 1fr;align-items:center">${divBar(r.vsTD, maxAbs)}</span><span class="val">${m(r.vsTD, { sign: true })}<div class="badge">${m(r.net)} net</div></span></div>`).join('')}</div>
   </div></section>
   <section class="band s2"><div class="wrap grid2">
     <div><h2>Best two-card wallet</h2>${combo ? `<p>${comboTxt(combo)}: <b>${m(combo.net)}</b> a year, ${m(combo.net - base.net, { sign: true })} over your TD card alone.</p>${V.combo && V.comboNow && V.combo !== V.comboNow ? `<p class="muted">With any card, including ones that need more income: ${comboTxt(V.combo)}, ${m(V.combo.net)} a year.</p>` : ''}` : '<p>Not enough data yet.</p>'}
@@ -249,7 +358,14 @@ function rCards() {
       ${[...rows].filter(r => r.welcome > 0).sort((a, b) => b.firstYear - a.firstYear).slice(0, 8).map(r => `<tr><td>${esc(r.card.name)}${r.elig.ok === true ? '' : ' <span class="badge warn">needs more income</span>'}<div class="badge">${esc(r.card.welcome.text)}</div></td><td class="n">${m(r.welcome)}</td><td class="n">${m(r.firstYear)}</td></tr>`).join('')}</tbody></table>
       <p class="muted">Bonuses are estimated from your average month and change often; check the issuer page before applying.</p></div>
   </div></section>
-  <section class="band s3"><div class="wrap"><h2>Assumptions</h2>
+  <section class="band s3"><div class="wrap grid2">
+    <div><h2>Fact-check before you apply</h2><p>Rates, fees and welcome offers change often. Before applying, open the card's official page (linked on every card above) and confirm:</p>
+      <ul class="checks">${FACT_CHECK.checklist.map(c => `<li>${esc(c)}</li>`).join('')}</ul></div>
+    <div><h2>Independent tools</h2><p>The Government of Canada's comparison tool lists fees, rates and rewards for most Canadian cards, and doesn't promote any of them.</p>
+      <ul class="list">${FACT_CHECK.tools.map(([n, u]) => `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)} ↗</a></li>`).join('')}</ul>
+      <p class="muted" style="margin-top:12px">Terms on this page were checked ${esc(fmtDate(CHECKED))}. Review sites may earn a referral fee; the issuer's page is the one that counts.</p></div>
+  </div></section>
+  <section class="band s2"><div class="wrap"><h2>Assumptions</h2>
     <div class="k">
       <label class="ck"><input type="checkbox" data-act="setting" data-key="pointMode" data-on="travel" data-off="cash" ${s.pointMode === 'travel' ? 'checked' : ''}> Value points at travel rates (Amex 2¢, Avion 1¢)</label>
       <label class="ck"><input type="checkbox" data-act="setting" data-key="wsWaiver" ${s.wsWaiver ? 'checked' : ''}> I'd direct-deposit $4,000+/month to Wealthsimple (fee waived)</label>
@@ -263,10 +379,16 @@ function rCards() {
     <p class="muted" style="margin-top:16px">Terms checked ${esc(CHECKED)} from issuer pages and reviews linked on each card. Rates change; verify before applying.</p>
   </div></section>`;
 }
+function cardLinks(id) {
+  const L = CARD_LINKS[id];
+  if (!L) return '';
+  const items = [[`Official page`, L.official], ...(L.terms ? [['Terms', L.terms]] : []), ...L.reviews];
+  return `<div class="links">${items.map(([n, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}${n === 'Official page' ? ' ↗' : ''}</a>`).join('<span aria-hidden="true"> · </span>')}</div>`;
+}
 function divBar(v, max) {
   const w = Math.abs(v) / max * 100;
   return v >= 0 ? `<span></span><span style="border-left:1px solid var(--axis);height:14px;display:flex;align-items:center"><span style="display:block;height:10px;width:${w.toFixed(1)}%;background:var(--own);border-radius:0 4px 4px 0"></span></span>`
-    : `<span style="height:14px;display:flex;align-items:center;justify-content:flex-end"><span style="display:block;height:10px;width:${w.toFixed(1)}%;background:#eb6263;border-radius:4px 0 0 4px"></span></span><span style="border-left:1px solid var(--axis);height:14px"></span>`;
+    : `<span style="height:14px;display:flex;align-items:center;justify-content:flex-end"><span style="display:block;height:10px;width:${w.toFixed(1)}%;background:var(--neg);border-radius:4px 0 0 4px"></span></span><span style="border-left:1px solid var(--axis);height:14px"></span>`;
 }
 function cardDetail(r) {
   const c = r.card;
@@ -275,7 +397,7 @@ function cardDetail(r) {
     <div style="padding:0 0 16px"><p>${esc(c.summary)}</p>
     <p class="muted">Fee ${c.fee.annual ? `${m(c.fee.annual, { cents: true })}/yr${c.fee.monthly ? ` (${m(c.fee.monthly, { cents: true })}/month)` : ''}${c.fee.firstYearWaived ? ', first year rebated' : ''}${c.fee.waiverText ? `. ${esc(c.fee.waiverText)}` : ''}` : '$0'} · FX fee ${pct(c.fx, 1)} · ${esc(c.eligibility.text)}${c.chosen || r.chosen ? ` · Picked categories: ${esc((r.chosen || []).map(k => KEY_LABEL[k]).join(', '))}` : ''}</p>
     <p>Rewards ${m(r.rewards)} − fee ${m(r.fee)} − FX ${m(r.fx)} = <b>${m(r.net)}</b> a year.${by.length ? ` Biggest earners: ${by.slice(0, 4).map(([k, v]) => `${esc(KEY_LABEL[k] || k)} ${m(v)}`).join(', ')}.` : ''}</p>
-    ${c.fxNote ? `<p class="muted">${esc(c.fxNote)}</p>` : ''}<p><a href="${esc(c.source)}">Source</a></p></div></details>`;
+    ${c.fxNote ? `<p class="muted">${esc(c.fxNote)}</p>` : ''}${c.welcome ? `<p>Welcome offer we used: ${esc(c.welcome.text)}.</p>` : ''}<p>Where these numbers came from: <a href="${esc(c.source)}" target="_blank" rel="noopener">source</a> · ${cardLinks(c.id).replace('<div class="links">', '<span class="links">').replace(/<\/div>$/, '</span>')}</p></div></details>`;
 }
 
 // ---------------------------------------------------------------- credit
@@ -337,6 +459,7 @@ function rData() {
       <h2 style="margin-top:28px">Privacy</h2>
       <label class="ck"><input type="checkbox" data-act="setting" data-key="remember" ${S.settings.remember ? 'checked' : ''}> Remember my transactions in this browser</label>
       ${storageOK ? '' : '<p class="warn">This browser blocks storage here, so data lasts until the page closes.</p>'}
+      ${(() => { const bk = loadBackup(); return bk && bk.raw.length && bk.raw.length !== S.raw.length && !S.demo ? `<p>An earlier save from this browser has ${bk.raw.length} transactions (now: ${S.raw.length}). <button class="btn sm" data-act="restore">Restore it</button></p>` : ''; })()}
       <button class="btn" data-act="forget" style="margin-top:8px">${ui.forgetArm ? 'Click again to erase everything' : 'Forget everything'}</button></div>
   </div></section>`;
 }
@@ -456,24 +579,29 @@ function drawMonths(el) {
   const y = v => H - bottom - (H - top - bottom) * v / max;
   let s = axisY(W, H, top, bottom, left, max);
   const step = Math.ceil(n / Math.max(1, Math.floor((W - left) / 56)));
+  const anim = !ui.animated.months && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   ms.forEach((x, i) => {
     const cx = left + slot * i + slot / 2, x0 = cx - bw / 2;
     const y1 = y(x.own), y2 = y(x.own + x.others);
-    if (x.own > 0) s += `<path d="${roundTop(x0, y1, bw, H - bottom - y1, x.others > 0 ? 0 : 4)}" fill="var(--own)" opacity="${x.full ? 1 : .55}"/>`;
-    if (x.others > 0) s += `<path d="${roundTop(x0, y2, bw, Math.max(0, y1 - y2 - 2), 4)}" fill="var(--oth)" opacity="${x.full ? 1 : .55}"/>`;
+    const op = (x.full ? 1 : .55) * (ui.month && ui.month !== x.month ? .35 : 1);
+    const g = anim ? ` class="grow" style="animation-delay:${i * 35}ms"` : '';
+    if (x.own > 0) s += `<path d="${roundTop(x0, y1, bw, H - bottom - y1, x.others > 0 ? 0 : 4)}" fill="var(--own)" opacity="${op}"${g}/>`;
+    if (x.others > 0) s += `<path d="${roundTop(x0, y2, bw, Math.max(0, y1 - y2 - 2), 4)}" fill="var(--oth)" opacity="${op}"${g}/>`;
+    if (ui.month === x.month) s += `<rect x="${x0 - 4}" y="${top}" width="${bw + 8}" height="${H - top - bottom}" rx="6" fill="none" stroke="var(--sky)" stroke-width="1.5"/>`;
     if (i % step === 0) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="12" fill="var(--ink2)">${esc(axisMonth(x.month, i))}</text>`;
     const topCat = Object.entries(x.byCat).sort((a, b) => b[1] - a[1])[0];
-    s += `<rect x="${left + slot * i}" y="${top}" width="${slot}" height="${H - top - bottom}" fill="transparent" tabindex="0" data-tip="${esc(`<b>${monthLabel(x.month, true)}</b>${x.full ? '' : ' (partial)'}<br>Yours: <span class="m">${fmt(x.own)}</span>${x.others ? `<br>For others: <span class="m">${fmt(x.others)}</span>` : ''}<br>${x.count} purchases${topCat ? `<br>Most: ${catLabel(topCat[0])}` : ''}`)}"/>`;
+    s += `<rect x="${left + slot * i}" y="${top}" width="${slot}" height="${H - top - bottom}" fill="transparent" tabindex="0" style="cursor:pointer" data-act="month" data-k="${x.month}" data-tip="${esc(`<b>${monthLabel(x.month, true)}</b>${x.full ? '' : ' (partial)'}<br>Yours: <span class="m">${fmt(x.own)}</span>${x.others ? `<br>For others: <span class="m">${fmt(x.others)}</span>` : ''}<br>${x.count} purchases${topCat ? `<br>Most: ${catLabel(topCat[0])}` : ''}`)}"/>`;
   });
   if (f) {
     const cx = left + slot * ms.length + slot / 2, x0 = cx - bw / 2, yy = y(f.next);
-    s += `<rect x="${x0}" y="${yy}" width="${bw}" height="${H - bottom - yy}" fill="none" stroke="var(--sky)" stroke-width="1.5" stroke-dasharray="4 3" rx="3"/><text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="12" fill="var(--sky)">${esc(axisMonth(f.nextMonthKey, f.nextMonthKey.endsWith('-01') ? 0 : 1))}</text>`;
+    s += `<rect x="${x0}" y="${yy}" width="${bw}" height="${H - bottom - yy}" fill="none" stroke="var(--sky)" stroke-width="1.5" stroke-dasharray="4 3" rx="3"/>${slot >= 44 ? `<text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="12" fill="var(--sky)">${esc(axisMonth(f.nextMonthKey, f.nextMonthKey.endsWith('-01') ? 0 : 1))}</text>` : ''}`;
     s += `<rect x="${left + slot * ms.length}" y="${top}" width="${slot}" height="${H - top - bottom}" fill="transparent" tabindex="0" data-tip="${esc(`<b>Forecast for ${monthLabel(f.nextMonthKey, true)}</b><br><span class="m">${fmt(f.next)}</span> (likely <span class="m">${fmt(f.low)}–${fmt(f.high)}</span>)<br>Average of your last 3 full months`)}"/>`;
   }
   const ay = y(A.avg);
   s += `<line x1="${left}" x2="${W}" y1="${ay}" y2="${ay}" stroke="var(--ink2)" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${left + 4}" y="${ay - 6}" font-size="12" fill="var(--ink)" class="m" paint-order="stroke" stroke="var(--bg)" stroke-width="4">Average ${fmt(A.avg)}</text>`;
-  el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Monthly card spending">${s}</svg>`;
+  el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Monthly card spending. Select a month to see its details.">${s}</svg>`;
   bindHits(el);
+  ui.animated.months = true;
 }
 function axisMonth(k, i) { const [y, mo] = k.split('-').map(Number); const n = MONTH_NAMES[mo - 1].slice(0, 3); return i === 0 || mo === 1 ? `${n} ${y}` : n; }
 function roundTop(x, y, w, h, r) { if (h <= 0) return ''; r = Math.min(r, h, w / 2); return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`; }
@@ -482,7 +610,7 @@ function topCats() { return A.categories.filter(c => c.id !== 'other').slice(0, 
 function drawCats(el) {
   const W = el.clientWidth, H = el.clientHeight, top = 12, bottom = 28, left = 52;
   const ids = topCats(), ms = A.months;
-  const col = id => { const i = ids.indexOf(id); return i >= 0 ? SLOTS[i] : OTHER_COL; };
+  const col = id => { const i = ids.indexOf(id); return i >= 0 ? PAL.slots[i] : PAL.other; };
   const max = niceMax(Math.max(...ms.map(x => x.own)) * 1.05);
   const slot = (W - left) / ms.length, bw = Math.min(24, slot * 0.62);
   const y = v => (H - top - bottom) * v / max;
@@ -498,13 +626,13 @@ function drawCats(el) {
     visible.forEach(([id, v], j) => {
       const h = y(v), last = j === visible.length - 1;
       const hh = Math.max(0, h - (last ? 0 : 2));
-      s += `<path d="${roundTop(x0, base - h + (last ? 0 : 2), bw, hh, last ? 4 : 0)}" fill="${id === '__other' ? OTHER_COL : col(id)}" tabindex="0" data-tip="${esc(`<b>${monthLabel(x.month, true)}</b><br>${id === '__other' ? 'Other categories' : catLabel(id)}: <span class="m">${fmt(v)}</span>`)}"/>`;
+      s += `<path d="${roundTop(x0, base - h + (last ? 0 : 2), bw, hh, last ? 4 : 0)}" fill="${id === '__other' ? PAL.other : col(id)}" tabindex="0" data-tip="${esc(`<b>${monthLabel(x.month, true)}</b><br>${id === '__other' ? 'Other categories' : catLabel(id)}: <span class="m">${fmt(v)}</span>`)}"/>`;
       base -= h;
     });
     if (i % step === 0) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle" font-size="12" fill="var(--ink2)">${esc(axisMonth(x.month, i))}</text>`;
   });
   el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Spending by category each month">${s}</svg>`;
-  $('#catLegend').innerHTML = ids.map(id => `<span><i style="background:${col(id)}"></i>${esc(catLabel(id))}</span>`).join('') + `<span><i style="background:${OTHER_COL}"></i>Other categories</span>`;
+  $('#catLegend').innerHTML = ids.map(id => `<span><i style="background:${col(id)}"></i>${esc(catLabel(id))}</span>`).join('') + `<span><i style="background:${PAL.other}"></i>Other categories</span>`;
   bindHits(el);
 }
 function drawHeat(el) {
@@ -519,7 +647,7 @@ function drawHeat(el) {
   const vals = Object.values(days).filter(v => v > 0).sort((a, b) => a - b);
   const q = p => vals[Math.min(vals.length - 1, Math.floor(vals.length * p))] || 0;
   const th = [q(0.2), q(0.45), q(0.7), q(0.9)];
-  const shade = v => v <= 0 ? HEAT[0] : v <= th[0] ? HEAT[1] : v <= th[1] ? HEAT[2] : v <= th[2] ? HEAT[3] : v <= th[3] ? HEAT[4] : HEAT[5];
+  const shade = v => v <= 0 ? PAL.heat[0] : v <= th[0] ? PAL.heat[1] : v <= th[1] ? PAL.heat[2] : v <= th[2] ? PAL.heat[3] : v <= th[3] ? PAL.heat[4] : PAL.heat[5];
   let s = '';
   ['Mon', 'Wed', 'Fri'].forEach((d, i) => { s += `<text x="0" y="${topP + (i * 2 + 1) * (cell + 2) + cell - 2}" font-size="11" fill="var(--ink2)">${d}</text>`; });
   let lastMonth = '';
@@ -533,7 +661,7 @@ function drawHeat(el) {
       if (d === 0 && date.slice(0, 7) !== lastMonth && +date.slice(8) <= 7) { lastMonth = date.slice(0, 7); s += `<text x="${x}" y="11" font-size="11" fill="var(--ink2)">${esc(monthLabel(lastMonth).split(' ')[0])}</text>`; }
     }
   }
-  el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Spending calendar">${s}</svg><div class="legend"><span>Less</span>${HEAT.map(c => `<span><i style="background:${c}"></i></span>`).join('')}<span>More</span></div>`;
+  el.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Spending calendar">${s}</svg><div class="legend"><span>Less</span>${PAL.heat.map(c => `<span><i style="background:${c}"></i></span>`).join('')}<span>More</span></div>`;
   bindHits(el);
 }
 function drawSubs(el) {
@@ -568,7 +696,7 @@ async function ensurePdf() {
 async function handleFiles(list) {
   const files = [...list].filter(f => /\.(pdf|csv)$/i.test(f.name) || /pdf|csv/.test(f.type));
   if (!files.length) { toast('Drop PDF or CSV files'); return; }
-  if (S.demo) { const keep = S.settings; S = emptyState(); S.settings = keep; }
+  if (S.demo) leaveDemo();
   const notes = [];
   for (const f of files) {
     try {
@@ -599,7 +727,7 @@ async function handleFiles(list) {
     } catch (err) { notes.push(`${f.name}: ${err.message || 'could not be read'}`); }
   }
   S.demo = false;
-  if (!S.raw.length) { loadDemo(S); }
+  if (!S.raw.length) { loadDemo(); }
   refresh();
   toast(notes.join(' · '), 6000);
 }
@@ -647,8 +775,20 @@ document.addEventListener('click', e => {
   const act = b.dataset.act, id = b.dataset.id;
   switch (act) {
     case 'add': $('#fileIn').click(); break;
-    case 'demo': S = emptyState(); loadDemo(S); refresh(); break;
-    case 'catpick': ui.catPick = id || null; render(); break;
+    case 'month': ui.month = b.dataset.k || null; $('#monthPanel').innerHTML = monthPanel(); drawCharts(); hideTip(); break;
+    case 'mstep': { const i = A.months.findIndex(x => x.month === ui.month) + +b.dataset.d; if (A.months[i]) { ui.month = A.months[i].month; $('#monthPanel').innerHTML = monthPanel(); drawCharts(); } break; }
+    case 'strip': { const st = $('#strip'); st.scrollBy({ left: +b.dataset.d * Math.max(260, st.clientWidth * 0.8), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); break; }
+    case 'benchsrc': e.preventDefault(); ui.benchOpen = !ui.benchOpen; render(); if (ui.benchOpen) $('#benchmarks')?.scrollIntoView({ block: 'nearest' }); break;
+    case 'theme': ui.themeOpen = !ui.themeOpen; renderThemePanel(); break;
+    case 'theme-close': ui.themeOpen = false; renderThemePanel(); break;
+    case 'preset': { const p = PRESETS.find(x => x.id === id); if (p) { setTheme({ bg: p.bg, accent: p.accent }); render(); } break; }
+    case 'theme-reset': setTheme(DEFAULT_THEME); render(); break;
+    case 'mine-back': { const saved = load(); if (saved && saved.raw.length) { S = saved; ui.month = null; refresh(); toast('Back to your data'); } break; }
+    case 'restore': { const bk = loadBackup(); if (bk && bk.raw.length) { S = bk; refresh(); toast(`Restored ${bk.raw.length} transactions`); } break; }
+    case 'bench-budgets': S.budgets = { ...S.budgets, ...budgetsFrom(avgByCat(), S.settings.region || 'guelph') }; refresh(); toast('Budgets set from the benchmarks; adjust any of them'); break;
+    case 'clear-budgets': S.budgets = {}; refresh(); break;
+    case 'demo': if (!S.demo) S = { ...S }; loadDemo(); ui.month = null; refresh(); break;
+    case 'catpick': ui.catPick = id || null; if (ui.tab !== 'spending' && id) location.hash = '#spending'; else render(); break;
     case 'msort': ui.merchSort = b.dataset.v; render(); break;
     case 'showm': ui.tx = { q: b.dataset.m, cat: '', month: '', src: '', page: 0 }; if (location.hash === '#data') render(); break;
     case 'mine': S.reviewed[b.dataset.m] = true; refresh(); break;
@@ -670,12 +810,12 @@ document.addEventListener('click', e => {
     case 'rulecat': S.userRules = S.userRules.filter(r => r.merchant !== b.dataset.m).concat({ merchant: b.dataset.m, cat: b.dataset.cat }); refresh(); toast(`Every ${b.dataset.m} charge is now ${catLabel(b.dataset.cat)}`); break;
     case 'delrule': S.userRules.splice(+b.dataset.i, 1); refresh(); break;
     case 'delprule': S.personRules.splice(+b.dataset.i, 1); refresh(); break;
-    case 'rmfile': removeFile(S, id); if (!S.raw.length) loadDemo(S); refresh(); break;
+    case 'rmfile': removeFile(S, id); if (!S.raw.length) { save(S); loadDemo(); } refresh(); break;
     case 'mapok': {
       const p = ui.pending, mp = {};
       for (const k of ['date', 'desc', 'amount', 'debit', 'credit']) { const v = $(`#map-${k}`).value; if (v !== '') mp[k] = +v; }
       if (mp.date == null || mp.desc == null || (mp.amount == null && mp.debit == null)) { toast('Pick a date, a description and an amount column'); break; }
-      if (S.demo) { const keep = S.settings; S = emptyState(); S.settings = keep; }
+      if (S.demo) leaveDemo();
       const src = $('#map-src').value;
       const { transactions } = parseGeneric(p.rows, mp, { source: src });
       const r = addFile(S, { name: p.name, kind: 'csv', source: src, transactions, note: 'CSV with headers' });
@@ -684,7 +824,7 @@ document.addEventListener('click', e => {
     case 'mapcancel': ui.pending = null; render(); break;
     case 'forget':
       if (!ui.forgetArm) { ui.forgetArm = true; b.textContent = 'Click again to erase everything'; setTimeout(() => { ui.forgetArm = false; }, 5000); break; }
-      ui.forgetArm = false; forget(); S = emptyState(); loadDemo(S); refresh(); toast('Erased. Showing sample data.'); break;
+      ui.forgetArm = false; forget(); S = emptyState(); loadDemo(); refresh(); toast('Erased. Showing sample data.'); break;
     case 'exp-rules': offer('card-analyzer-rules.json', prefsExport(S)); break;
     case 'exp-cpi-json': offer('personal-cpi-basket.json', JSON.stringify(cpiBasket(TX, A.cov), null, 2)); break;
     case 'exp-cpi-csv': offer('personal-cpi-basket.csv', cpiCSV(cpiBasket(TX, A.cov))); break;
@@ -698,12 +838,14 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const el = e.target, act = el.dataset?.act;
   if (!act) return;
+  if (act === 'theme-pick') { setTheme({ bg: $('#thBg').value, accent: $('#thAcc').value }); render(); return; }
   if (act === 'setcat') { setOverride(el.dataset.id, { cat: el.value }); refresh(); }
   else if (act === 'dowcat') { ui.dowCat = el.value; $('#dowRows').innerHTML = dowRows(); }
   else if (act === 'setting') {
     const k = el.dataset.key;
     if (el.type === 'checkbox') S.settings[k] = el.dataset.on ? (el.checked ? el.dataset.on : el.dataset.off) : el.checked;
     else if (el.dataset.num) S.settings[k] = el.value === '' ? null : Math.max(0, +el.value);
+    else if (el.tagName === 'SELECT') S.settings[k] = el.value;
     else S.settings[k] = +el.value * (+el.dataset.scale || 1);
     refresh();
   } else if (act === 'budget') { const v = el.value === '' ? null : Math.max(0, +el.value); if (v == null) delete S.budgets[el.dataset.id]; else S.budgets[el.dataset.id] = v; refresh(); }
@@ -718,6 +860,7 @@ document.addEventListener('change', e => {
 
 document.addEventListener('input', e => {
   const el = e.target, act = el.dataset?.act;
+  if (act === 'theme-pick') { setTheme({ bg: $('#thBg').value, accent: $('#thAcc').value }, false); return; }
   if (act === 'whatif') { ui.whatif[el.dataset.id] = +el.value; $(`#wv-${el.dataset.id}`).textContent = el.value + '%'; $('#wiTotal').innerHTML = m(whatifTotal()); }
   else if (act === 'txf' && el.tagName === 'INPUT') { ui.tx.q = el.value; ui.tx.page = 0; $('#txBody').innerHTML = txTable(); }
   else if (act === 'setting' && el.type === 'range') { const lab = $('#amexV'); if (lab) lab.textContent = el.value + '%'; }
