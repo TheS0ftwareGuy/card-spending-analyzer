@@ -1,0 +1,16 @@
+{
+  "name": "card-spending-analyzer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Credit card spending analyzer and card comparison that runs entirely in the browser.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "node build.mjs",
+    "build:pages": "node build.mjs --pages"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2",
+    "pdfjs-dist": "3.11.174"
+  }
+}
